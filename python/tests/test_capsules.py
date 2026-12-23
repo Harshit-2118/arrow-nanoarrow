@@ -90,6 +90,67 @@ def test_array_requested_schema():
     assert array.schema.format == "l"
 
 
+@pytest.mark.parametrize(
+    "arrow_type, requested_type, values",
+    [
+        (pa.int8(), pa.int16(), [-128, None, 127]),
+        (pa.int32(), pa.int64(), [-2147483648, None, 2147483647]),
+        (pa.uint32(), pa.uint64(), [0, None, 4294967295]),
+        (pa.int16(), pa.int64(), []),
+    ],
+)
+def test_c_array_requested_integer_widening(arrow_type, requested_type, values):
+    sliced = pa.array([42, *values, 43], type=arrow_type).slice(1, len(values))
+    array = na.c_array(sliced)
+
+    out = na.c_array(array, schema=requested_type)
+    assert pa.array(out).equals(pa.array(values, type=requested_type))
+
+    # The original array and both exports remain independently usable.
+    assert pa.array(array).equals(sliced)
+    assert pa.array(na.c_array(array, schema=requested_type)).equals(pa.array(out))
+
+
+@pytest.mark.parametrize(
+    "source, requested_schema",
+    [
+        (pa.array([1], type=pa.int64()), pa.int32()),
+        (pa.array([1], type=pa.int32()), pa.uint64()),
+        (pa.array([1], type=pa.date32()), pa.int64()),
+        (
+            pa.array([None], type=pa.int32()),
+            pa.field("value", pa.int64(), nullable=False),
+        ),
+    ],
+)
+def test_c_array_requested_integer_widening_rejects_unsupported(
+    source, requested_schema
+):
+    array = na.c_array(source)
+    with pytest.raises(NotImplementedError, match="requested_schema"):
+        na.c_array(array, schema=requested_schema)
+
+
+def test_c_array_requested_integer_widening_required_slice():
+    source = pa.array([None, 1, 2, None], type=pa.int8()).slice(1, 2)
+    target = pa.field("wide", pa.int64(), nullable=False, metadata={"key": "value"})
+    out = na.c_array(na.c_array(source), schema=target)
+    assert out.schema.name == "wide"
+    assert out.schema.flags == 0
+    assert dict(out.schema.metadata) == {b"key": b"value"}
+    assert pa.array(out).to_pylist() == [1, 2]
+
+
+def test_c_array_requested_integer_widening_skips_logical_types():
+    source = na.c_array(pa.array([1], type=pa.int8()))
+    extension = pa.field(
+        "ext", pa.int64(), metadata={b"ARROW:extension:name": b"example"}
+    )
+    for target in (extension, pa.dictionary(pa.int64(), pa.string()), pa.date64()):
+        with pytest.raises(NotImplementedError, match="requested_schema"):
+            na.c_array(source, schema=target)
+
+
 def test_array_stream():
     pa_table = pa.table({"some_column": pa.array([1, 2, 3], pa.int32())})
 

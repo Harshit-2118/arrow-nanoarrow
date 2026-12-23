@@ -36,6 +36,7 @@ from nanoarrow_c cimport (
     ArrowArrayAppendBytes,
     ArrowArrayAppendNull,
     ArrowArrayAppendString,
+    ArrowArrayAppendStorageFromArrayView,
     ArrowArrayBuffer,
     ArrowArrayFinishBuilding,
     ArrowArrayInitFromSchema,
@@ -73,6 +74,14 @@ from nanoarrow_c cimport (
     NANOARROW_BUFFER_TYPE_TYPE_ID,
     NANOARROW_BUFFER_TYPE_UNION_OFFSET,
     NANOARROW_BUFFER_TYPE_VALIDITY,
+    NANOARROW_TYPE_INT8,
+    NANOARROW_TYPE_INT16,
+    NANOARROW_TYPE_INT32,
+    NANOARROW_TYPE_INT64,
+    NANOARROW_TYPE_UINT8,
+    NANOARROW_TYPE_UINT16,
+    NANOARROW_TYPE_UINT32,
+    NANOARROW_TYPE_UINT64,
     NANOARROW_VALIDATION_LEVEL_DEFAULT,
     NANOARROW_VALIDATION_LEVEL_FULL,
     NANOARROW_VALIDATION_LEVEL_MINIMAL,
@@ -90,7 +99,7 @@ from nanoarrow_device_c cimport (
 from nanoarrow._device cimport Device, CSharedSyncEvent
 
 from nanoarrow._buffer cimport CBuffer, CBufferView
-from nanoarrow._schema cimport CSchema, CLayout
+from nanoarrow._schema cimport CSchema, CLayout, CSchemaView
 from nanoarrow._utils cimport (
     alloc_c_array,
     alloc_c_device_array,
@@ -418,7 +427,7 @@ cdef class CArray:
         ----------
         requested_schema : PyCapsule | None
             A PyCapsule containing a C ArrowSchema representation of a requested
-            schema. Not supported.
+            schema. Supports widening plain integers within the same signedness.
 
         Returns
         -------
@@ -434,7 +443,7 @@ cdef class CArray:
                 f"with device_type {self._device_type}")
 
         if requested_schema is not None:
-            raise NotImplementedError("requested_schema")
+            return _widen_integer_for_export(self, requested_schema).__arrow_c_array__()
 
         # Export a shallow copy pointing to the same data in a way
         # that ensures this object stays valid.
@@ -544,6 +553,43 @@ cdef class CArray:
 
     def __repr__(self) -> str:
         return _repr_utils.array_repr(self)
+
+
+cdef CArray _widen_integer_for_export(CArray array, requested_schema):
+    cdef CSchema target_schema = CSchema._import_from_c_capsule(requested_schema)
+    cdef CSchemaView source = CSchemaView(array._schema)
+    cdef CSchemaView target = CSchemaView(target_schema)
+    signed = (
+        NANOARROW_TYPE_INT8, NANOARROW_TYPE_INT16, NANOARROW_TYPE_INT32, NANOARROW_TYPE_INT64
+    )
+    unsigned = (
+        NANOARROW_TYPE_UINT8, NANOARROW_TYPE_UINT16, NANOARROW_TYPE_UINT32, NANOARROW_TYPE_UINT64
+    )
+
+    if source.extension_name is not None or target.extension_name is not None:
+        raise NotImplementedError("requested_schema")
+
+    if not any(
+        source.type_id in family
+        and target.type_id in family
+        and family.index(source.type_id) < family.index(target.type_id)
+        for family in (signed, unsigned)
+    ):
+        raise NotImplementedError("requested_schema")
+
+    cdef CArrayView view = array.view()
+    if not target.nullable and view.null_count:
+        raise NotImplementedError("requested_schema")
+
+    cdef CArrayBuilder builder = CArrayBuilder.allocate()
+    builder.init_from_schema(target_schema)
+    builder.start_appending()
+    cdef Error error = Error()
+    cdef int code = ArrowArrayAppendStorageFromArrayView(
+        builder._ptr, view._ptr, &error.c_error
+    )
+    error.raise_message_not_ok("ArrowArrayAppendStorageFromArrayView()", code)
+    return builder.finish()
 
 
 cdef class CArrayBuilder:

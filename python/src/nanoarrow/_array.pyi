@@ -65,7 +65,7 @@ class CArray:
         ----------
         requested_schema : PyCapsule | None
             A PyCapsule containing a C ArrowSchema representation of a requested
-            schema. Not supported.
+            schema. Supports widening plain integers within the same signedness.
 
         Returns
         -------
