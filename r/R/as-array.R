@@ -71,6 +71,11 @@ as_nanoarrow_array.nanoarrow_array <- function(x, ..., schema = NULL) {
     return(x)
   }
 
+  widened <- .Call(nanoarrow_c_try_widen_integer, x, as_nanoarrow_schema(schema))
+  if (!is.null(widened)) {
+    return(widened)
+  }
+
   NextMethod()
 }
 

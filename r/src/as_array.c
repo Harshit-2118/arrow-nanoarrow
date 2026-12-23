@@ -22,6 +22,7 @@
 #include <limits.h>
 
 #include "array.h"
+#include "array_view.h"
 #include "buffer.h"
 #include "materialize.h"
 #include "nanoarrow.h"
@@ -629,6 +630,77 @@ static void as_array_default(SEXP x_sexp, struct ArrowArray* array, SEXP schema_
       call_as_nanoarrow_array(x_sexp, array, schema_xptr, "as_nanoarrow_array_from_c");
       return;
   }
+}
+
+// Use signed widths so that opposite signedness never qualifies as widening.
+static int integer_width(const struct ArrowSchemaView* view) {
+  if (view->extension_name.data != NULL) return 0;
+  switch (view->type) {
+    case NANOARROW_TYPE_INT8:
+      return 8;
+    case NANOARROW_TYPE_INT16:
+      return 16;
+    case NANOARROW_TYPE_INT32:
+      return 32;
+    case NANOARROW_TYPE_INT64:
+      return 64;
+    case NANOARROW_TYPE_UINT8:
+      return -8;
+    case NANOARROW_TYPE_UINT16:
+      return -16;
+    case NANOARROW_TYPE_UINT32:
+      return -32;
+    case NANOARROW_TYPE_UINT64:
+      return -64;
+    default:
+      return 0;
+  }
+}
+
+SEXP nanoarrow_c_try_widen_integer(SEXP x, SEXP schema_xptr) {
+  nanoarrow_array_from_xptr(x);  // Validate before accessing the schema tag.
+  struct ArrowSchema* src = nanoarrow_schema_from_xptr(array_xptr_get_schema(x));
+  struct ArrowSchema* dst = nanoarrow_schema_from_xptr(schema_xptr);
+  struct ArrowSchemaView from, to;
+  struct ArrowError error;
+  ArrowErrorInit(&error);
+  if (ArrowSchemaViewInit(&from, src, &error) != NANOARROW_OK ||
+      ArrowSchemaViewInit(&to, dst, &error) != NANOARROW_OK) {
+    Rf_error("ArrowSchemaViewInit(): %s", error.message);
+  }
+
+  int src_width = integer_width(&from);
+  int dst_width = integer_width(&to);
+  if (!((src_width > 0 && dst_width > src_width) ||
+        (src_width < 0 && dst_width < src_width))) {
+    return R_NilValue;
+  }
+
+  SEXP view_xptr = PROTECT(array_view_xptr_from_array_xptr(x));
+  struct ArrowArrayView* view = array_view_from_xptr(view_xptr);
+  if (!(dst->flags & ARROW_FLAG_NULLABLE) && ArrowArrayViewComputeNullCount(view)) {
+    UNPROTECT(1);
+    return R_NilValue;
+  }
+
+  SEXP out = PROTECT(nanoarrow_array_owning_xptr());
+  struct ArrowArray* array = nanoarrow_output_array_from_xptr(out);
+  if (ArrowArrayInitFromSchema(array, dst, &error) != NANOARROW_OK) {
+    Rf_error("ArrowArrayInitFromSchema(): %s", error.message);
+  }
+  if (ArrowArrayStartAppending(array) != NANOARROW_OK) {
+    Rf_error("ArrowArrayStartAppending() failed");
+  }
+  if (ArrowArrayAppendStorageFromArrayView(array, view, &error) != NANOARROW_OK) {
+    Rf_error("ArrowArrayAppendStorageFromArrayView(): %s", error.message);
+  }
+  if (ArrowArrayFinishBuildingDefault(array, &error) != NANOARROW_OK) {
+    Rf_error("ArrowArrayFinishBuildingDefault(): %s", error.message);
+  }
+
+  array_xptr_set_schema(out, schema_xptr);
+  UNPROTECT(2);
+  return out;
 }
 
 SEXP nanoarrow_c_as_array_default(SEXP x_sexp, SEXP schema_xptr) {

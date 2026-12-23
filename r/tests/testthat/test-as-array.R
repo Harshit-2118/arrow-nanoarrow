@@ -22,10 +22,63 @@ test_that("as_nanoarrow_array() works for nanoarrow_array", {
   array <- as_nanoarrow_array(1:10, schema = na_int32())
   expect_identical(as_nanoarrow_array(array), array)
 
-  skip_if_not_installed("arrow")
   casted <- as_nanoarrow_array(array, schema = na_int64())
   expect_identical(infer_nanoarrow_schema(casted)$format, "l")
   expect_identical(convert_array(casted), as.double(1:10))
+})
+
+test_that("nanoarrow arrays widen signed integers without arrow", {
+  withr::local_options(list(nanoarrow.without_arrow = TRUE))
+  x <- as_nanoarrow_array(c(NA_integer_, -2147483647L, 0L, 2147483647L))
+  out <- as_nanoarrow_array(x, schema = na_int64())
+  expect_identical(convert_array(out), c(NA_real_, -2147483647, 0, 2147483647))
+  expect_identical(infer_nanoarrow_schema(x)$format, "i")
+  expect_identical(infer_nanoarrow_schema(out)$format, "l")
+  empty <- as_nanoarrow_array(integer())
+  expect_length(convert_array(as_nanoarrow_array(empty, schema = na_int64())), 0)
+})
+
+test_that("integer widening respects slice offsets and nullability", {
+  x <- as_nanoarrow_array(c(NA_integer_, 2L, 3L, NA_integer_))
+  x <- nanoarrow_array_modify(x, list(offset = 1, length = 2, null_count = -1))
+  target <- na_int64(nullable = FALSE)
+  out <- as_nanoarrow_array(x, schema = target)
+  expect_identical(convert_array(out), c(2, 3))
+  expect_identical(infer_nanoarrow_schema(out)$flags, target$flags)
+})
+
+test_that("unsigned widening preserves the upper half of the range", {
+  x <- nanoarrow_array_modify(
+    nanoarrow_array_init(na_uint8()),
+    list(length = 3, buffers = list(NULL, as.raw(c(0, 128, 255))))
+  )
+  out <- as_nanoarrow_array(x, schema = na_uint16())
+  expect_identical(convert_array(out), c(0L, 128L, 255L))
+})
+
+test_that("unsupported integer requests still use the arrow fallback", {
+  withr::local_options(list(nanoarrow.without_arrow = TRUE))
+  x <- as_nanoarrow_array(c(NA_integer_, 2L))
+  for (target in list(na_int16(), na_uint64(), na_date64(), na_int64(nullable = FALSE))) {
+    expect_error(as_nanoarrow_array(x, schema = target), "Package 'arrow' required")
+  }
+})
+
+test_that("widening skips extension schemas including empty extension names", {
+  x <- as_nanoarrow_array(1:3)
+  for (name in c("example", "")) {
+    target <- na_extension(na_int64(), name, "metadata")
+    expect_null(.Call(nanoarrow_c_try_widen_integer, x, target))
+  }
+})
+
+test_that("widened arrays retain all-null slices and outlive their source", {
+  x <- as_nanoarrow_array(c(1L, NA_integer_, NA_integer_, 2L))
+  x <- nanoarrow_array_modify(x, list(offset = 1, length = 2, null_count = -1))
+  out <- as_nanoarrow_array(x, schema = na_int64())
+  rm(x)
+  expect_identical(convert_array(out), c(NA_real_, NA_real_))
+  expect_equal(out$null_count, 2)
 })
 
 test_that("as_nanoarrow_array() works for logical() -> na_bool()", {
